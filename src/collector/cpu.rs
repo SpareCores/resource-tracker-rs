@@ -1,3 +1,4 @@
+use super::pss::ProcessMemory;
 use crate::metrics::CpuMetrics;
 use procfs::prelude::*;
 use procfs::process::all_processes;
@@ -246,42 +247,6 @@ fn process_tree_ticks(root_pid: i32) -> HashMap<i32, (u64, u64)> {
     result
 }
 
-/// Sum of PSS and RSS across all given PIDs, each converted to MiB.
-fn process_tree_memory_mib(pids: &[i32]) -> (u64, u64) {
-    const BYTES_PER_MIB: u64 = 1024 * 1024;
-
-    let mut total_pss_bytes = 0u64;
-    let mut total_rss_bytes = 0u64;
-
-    for &pid in pids {
-        let Some(process) = procfs::process::Process::new(pid).ok() else {
-            continue;
-        };
-
-        let Ok(rollup) = process.smaps_rollup() else {
-            continue;
-        };
-
-        // smaps_rollup contains a single aggregated memory map entry.
-        let Some(memory_map) = rollup.memory_map_rollup.0.first() else {
-            continue;
-        };
-
-        if let Some(&pss_bytes) = memory_map.extension.map.get("Pss") {
-            total_pss_bytes += pss_bytes;
-        }
-
-        if let Some(&rss_bytes) = memory_map.extension.map.get("Rss") {
-            total_rss_bytes += rss_bytes;
-        }
-    }
-
-    (
-        total_pss_bytes / BYTES_PER_MIB,
-        total_rss_bytes / BYTES_PER_MIB,
-    )
-}
-
 /// Per-process cumulative disk I/O bytes from /proc/pid/io.
 /// Returns { pid -> (read_bytes, write_bytes) }.
 /// PIDs whose /proc/pid/io is unreadable (e.g. different UID without ptrace)
@@ -334,6 +299,8 @@ pub struct CpuCollector {
     carried_forward: HashSet<i32>,
     /// Use aggregated value or per-CPU value. Comes from CLI arg or config.
     aggregate_cpu_steal: bool,
+    /// Budgeted PSS/RSS reader for the tracked process tree.
+    process_memory: ProcessMemory,
 }
 
 impl CpuCollector {
@@ -358,6 +325,7 @@ impl CpuCollector {
             effective_cores,
             carried_forward: HashSet::new(),
             aggregate_cpu_steal,
+            process_memory: ProcessMemory::new(),
         }
     }
 
@@ -445,12 +413,12 @@ impl CpuCollector {
     }
 
     fn read_process_memory(
-        &self,
+        &mut self,
         proc_ticks: &HashMap<i32, (u64, u64)>,
     ) -> (Option<u64>, Option<u64>) {
         if self.pid.is_some() {
             let pids: Vec<i32> = proc_ticks.keys().copied().collect();
-            let (pss, rss) = process_tree_memory_mib(&pids);
+            let (pss, rss) = self.process_memory.read_mib(&pids);
             (Some(pss), Some(rss))
         } else {
             (None, None)
@@ -943,7 +911,7 @@ mod tests {
     #[test]
     fn test_process_tree_memory_nonzero_for_self() {
         let pid = i32::try_from(std::process::id()).expect("PID too large");
-        let (pss, rss) = process_tree_memory_mib(&[pid]);
+        let (pss, rss) = ProcessMemory::new().read_mib(&[pid]);
         assert!(
             pss > 0,
             "PSS for the current process should be > 0, got {pss}"
@@ -1362,7 +1330,7 @@ mod tests {
         let pid = i32::try_from(std::process::id()).expect("PID too large");
         let path = format!("/tmp/rt_test_pss_{}", std::process::id());
 
-        let (pss_before, rss_before) = process_tree_memory_mib(&[pid]);
+        let (pss_before, rss_before) = ProcessMemory::new().read_mib(&[pid]);
 
         // Write a temp file that this process will map read-only.
         {
@@ -1394,7 +1362,7 @@ mod tests {
         }
         let _ = checksum;
 
-        let (pss_after, rss_after) = process_tree_memory_mib(&[pid]);
+        let (pss_after, rss_after) = ProcessMemory::new().read_mib(&[pid]);
 
         // Clean up before asserting so a failure does not leak resources.
         unsafe { libc::munmap(ptr, MAPPING_SIZE) };
@@ -1403,7 +1371,7 @@ mod tests {
         let pss_delta = pss_after.saturating_sub(pss_before);
         let rss_delta = rss_after.saturating_sub(rss_before);
 
-        // process_tree_memory_mib truncates bytes->KiB->MiB twice, so each
+        // ProcessMemory::read_mib truncates bytes->KiB->MiB twice, so each
         // reading can lose up to ~1 MiB. Allow 1 MiB of slack in deltas and
         // 2 MiB in the pss/rss skew so that ARM runners (where actual deltas
         // land just under the integer boundary) do not produce false failures.
@@ -1436,7 +1404,7 @@ mod tests {
 
     // T-CPU-18a: documents the arithmetic behind TRUNC_SLACK_MIB.
     //
-    // process_tree_memory_mib divides bytes -> KiB -> MiB with truncating
+    // ProcessMemory::read_mib divides bytes -> KiB -> MiB with truncating
     // integer division twice.  Each truncation discards up to 1023 KiB, so
     // the delta of two truncated readings can appear ~1 MiB smaller than
     // the real increase.  This is what caused test_pss_tracks_file_backed_mapping
@@ -1467,7 +1435,7 @@ mod tests {
     }
 
     // Reads PSS for one process in KiB directly from smaps_rollup (bytes / 1024),
-    // bypassing the second /1024 truncation that process_tree_memory_mib applies.
+    // bypassing the second /1024 truncation that ProcessMemory::read_mib applies.
     fn read_pss_kib(pid: i32) -> u64 {
         let proc_ = procfs::process::Process::new(pid).expect("process not found");
         proc_

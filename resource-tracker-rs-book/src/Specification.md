@@ -785,7 +785,11 @@ Confirmed equivalent columns (see Section 7.2 for derivation):
    tracing (CPU saturation, IPC, TLB misses, cache hit rates) — currently
    considered v2.
 2. **Process-level memory (PSS)**: Preferred over RSS; requires reading
-   `/proc/<pid>/smaps_rollup` which may be slow for large processes.
+   `/proc/<pid>/smaps_rollup`, which is slow for large processes. The tracker
+   reads RSS from `/proc/<pid>/statm` every sample and walks `smaps_rollup`
+   only when a process is new, its RSS moved by more than 2% (at most once per
+   10 s), or its last walk is older than 60 s, within a budget of 0.5% of one core. Between walks PSS
+   is last PSS plus the RSS change, clamped to `[0, RSS]`.
 3. **Per-process disk and network I/O**: `/proc/<pid>/io` and network
    namespaces; currently only system-wide.
 4. **Configurable metric suppression**: Allow users to opt out of fields

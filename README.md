@@ -22,6 +22,11 @@ The tracker will spawn `<command>`, monitor it, and exit when it exits.
 By default, the tracked CPU, memory, GPU and other metrics are printed to stderr as JSON lines.
 Both the output format and the output destination can be configured using flags or environment variables.
 
+Process memory is reported as PSS (`process_pss_mib`) and RSS (`process_rss_mib`).
+To avoid slowing down memory-heavy workloads, RSS is read every sample, while
+the expensive PSS read (`/proc/<pid>/smaps_rollup`) is budgeted to 0.5% of a
+core, so PSS is an estimate between reads.
+
 Optionally, the tracked process's metadata can be also provided using flags or environment variables.
 
 See the [Usage Guide](https://sparecores.github.io/resource-tracker-rs/Usage.html) for more details.
