@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.1.19] - 2026-12-10
+
+### Budgeted adaptive PSS reading
+
+Reading `/proc/<PID>/smaps_rollup` on every sample makes the kernel walk every
+resident page of every tracked process, which stalls memory-heavy workloads
+(up to -28% token generation speed on llama.cpp, tracker CPU 14-20% of a core).
+
+The tracker now reads RSS from `/proc/<PID>/statm` for every PID on every
+sample (cheap), and walks `smaps_rollup` for a PID only when its PSS is likely
+to have changed, paid from a CPU budget:
+
+- walk a PID when it is new, its RSS moved by more than 2% (and more than
+  1 MiB) since its last walk (at most once per 10 s), or its last walk is
+  older than 60 s;
+- walks are paid from a token bucket of 0.5% of one core (with 3 s of initial
+  burst credit); when over budget the estimate is kept, the biggest change is
+  walked first;
+- between walks, PSS = last PSS + (current RSS - RSS at the last walk),
+  clamped to `[0, RSS]`.
+
+Output fields and their meaning are unchanged (`process_pss_mib`,
+`process_rss_mib`, CSV `process_memory_mib` = PSS), but PSS is now an estimate
+between walks, and `process_rss_mib` comes from `statm`, which can drift
+slightly before kernel 6.16. The budget, threshold and maximum age are
+constants in [`src/collector/pss.rs`](src/collector/pss.rs).
+
+Related ticket: [#40](https://github.com/SpareCores/resource-tracker-rs/issues/40)
+
 ## [0.1.18] - 2026-09-11
 
 ### Fix: consistent Rss value reading

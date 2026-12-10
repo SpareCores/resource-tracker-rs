@@ -5,6 +5,7 @@ pub mod gpu;
 pub mod host;
 pub mod memory;
 pub mod network;
+mod pss;
 
 pub use clouds::spawn_cloud_discovery;
 pub use cpu::CpuCollector;

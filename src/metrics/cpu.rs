@@ -69,13 +69,15 @@ pub struct CpuMetrics {
 
     /// Proportional set size of the process tree (sum of PSS from
     /// `/proc/pid/smaps_rollup`) in MiB, sampled each interval (not a delta).
+    /// Between budgeted `smaps_rollup` walks it is estimated from the last walk
+    /// and the RSS change since (see `collector/pss.rs`).
     /// Preferred process memory metric; matches Python `memory_mib`. Serialized
     /// as `process_pss_mib` in JSON; CSV column remains `process_memory_mib`.
     /// None when no PID is tracked.
     pub process_pss_mib: Option<u64>,
 
     /// Resident set size of the process tree (sum of RSS from
-    /// `/proc/pid/smaps_rollup`) in MiB, sampled each interval (not a delta).
+    /// `/proc/pid/statm`) in MiB, sampled each interval (not a delta).
     /// Retained for consumers that need RSS; may exceed physical RAM when shared
     /// mappings are summed across the tree. None when no PID is tracked.
     pub process_rss_mib: Option<u64>,
